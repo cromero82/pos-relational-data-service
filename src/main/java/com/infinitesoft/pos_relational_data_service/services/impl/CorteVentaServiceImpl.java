@@ -4,23 +4,33 @@ import com.infinitesoft.pos_relational_data_service.dto.BaseInicialPendienteDto;
 import com.infinitesoft.pos_relational_data_service.dto.BaseInicialRequest;
 import com.infinitesoft.pos_relational_data_service.dto.BaseInicialResultDto;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaDTO;
+import com.infinitesoft.pos_relational_data_service.dto.CorteKpiReferenciaDto;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaDetalleDTO;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaRangoRequest;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaRangoResponse;
 import com.infinitesoft.pos_relational_data_service.dto.DistribucionEfectivoPendienteDto;
 import com.infinitesoft.pos_relational_data_service.dto.DistribucionEfectivoRequest;
 import com.infinitesoft.pos_relational_data_service.dto.DistribucionEfectivoResultDto;
+import com.infinitesoft.pos_relational_data_service.dto.DividirCorteRequest;
+import com.infinitesoft.pos_relational_data_service.dto.DividirCorteResultDto;
+import com.infinitesoft.pos_relational_data_service.dto.DistribucionOriginalCorteDto;
 import com.infinitesoft.pos_relational_data_service.dto.FinalizarRevisionCorteRequest;
 import com.infinitesoft.pos_relational_data_service.dto.MovimientoOrigenFondosDto;
 import com.infinitesoft.pos_relational_data_service.dto.VentasTipoDTO;
 import com.infinitesoft.pos_relational_data_service.entities.CorteVenta;
+import com.infinitesoft.pos_relational_data_service.entities.CorteVentaCorreccion;
+import com.infinitesoft.pos_relational_data_service.entities.CorteVentaCorreccionDetalle;
 import com.infinitesoft.pos_relational_data_service.entities.CorteVentaDetalle;
 import com.infinitesoft.pos_relational_data_service.entities.HistorialRecibo;
 import com.infinitesoft.pos_relational_data_service.entities.MotivoMovimiento;
 import com.infinitesoft.pos_relational_data_service.entities.MovimientoOrigenFondos;
 import com.infinitesoft.pos_relational_data_service.entities.OrigenFondos;
 import com.infinitesoft.pos_relational_data_service.entities.VentasTipo;
+import com.infinitesoft.pos_relational_data_service.entities.enums.NaturalezaOrigenFondos;
 import com.infinitesoft.pos_relational_data_service.repositories.CorteVentaRepository;
+import com.infinitesoft.pos_relational_data_service.repositories.CuentaPorCobrarRepository;
+import com.infinitesoft.pos_relational_data_service.repositories.CorteVentaCorreccionRepository;
+import com.infinitesoft.pos_relational_data_service.repositories.CorteVentaCorreccionDetalleRepository;
 import com.infinitesoft.pos_relational_data_service.repositories.CorteVentaDetalleRepository;
 import com.infinitesoft.pos_relational_data_service.repositories.EgresoRepository;
 import com.infinitesoft.pos_relational_data_service.repositories.HistorialReciboRepository;
@@ -40,6 +50,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -64,6 +76,12 @@ public class CorteVentaServiceImpl implements CorteVentaService {
     private CorteVentaDetalleRepository detalleRepository;
 
     @Autowired
+    private CorteVentaCorreccionRepository correccionRepository;
+
+    @Autowired
+    private CorteVentaCorreccionDetalleRepository correccionDetalleRepository;
+
+    @Autowired
     private HistorialReciboRepository historialReciboRepository;
 
     @Autowired
@@ -86,6 +104,9 @@ public class CorteVentaServiceImpl implements CorteVentaService {
 
     @Autowired
     private EstadisticaFinancieraService estadisticaFinancieraService;
+
+    @Autowired
+    private CuentaPorCobrarRepository cuentaPorCobrarRepository;
 
     @Override
     public CorteVenta create(CorteVenta corteVenta) {
@@ -114,12 +135,14 @@ public class CorteVentaServiceImpl implements CorteVentaService {
             entity.setFechaRevision(DateUtils.obtenerFechaSistema());
         }
 
+        CorteVentaRangoResponse rangoKpis = null;
         if (dto.isUltimoCorte() && dto.isActual()) {
             CorteVentaRangoRequest request = CorteVentaRangoRequest.builder()
                     .ultimoCorte(true)
                     .actual(true)
                     .build();
-            CorteVentaRangoResponse rango = this.consultarRango(request);
+            rangoKpis = this.consultarRango(request);
+            CorteVentaRangoResponse rango = rangoKpis;
 
             entity.setFechaIni(rango.getFechaIni());
             entity.setFechaFin(rango.getFechaFin());
@@ -141,6 +164,20 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                             });
                 }
             }
+            validarVentasTurnoNoCero(rango);
+        } else if (!dto.isUltimoCorte()
+                && entity.getFechaIni() != null && entity.getFechaFin() != null) {
+            rangoKpis = recalcularSistemaPorRango(entity, dto);
+        } else if (entity.getFechaIni() != null && entity.getFechaFin() != null) {
+            rangoKpis = this.consultarRango(CorteVentaRangoRequest.builder()
+                    .ultimoCorte(dto.isUltimoCorte())
+                    .actual(dto.isActual())
+                    .fechaIni(entity.getFechaIni())
+                    .fechaFin(entity.getFechaFin())
+                    .build());
+            validarVentasTurnoNoCero(rangoKpis);
+        } else {
+            validarVentasTurnoNoCeroDesdeTotales(nz(entity.getTotalVentasSistema()), BigDecimal.ZERO);
         }
 
         // Calcular ultimoHistorialReciboId si fechaIni y fechaFin están presentes
@@ -167,8 +204,133 @@ public class CorteVentaServiceImpl implements CorteVentaService {
             saved.setDistribucionEfectivoEstado("PENDIENTE");
             repository.save(saved);
         }
+        persistirKpisSnapshot(saved, detalles, rangoKpis);
         sincronizarEstadisticaDeCorte(saved);
         return saved;
+    }
+
+    /**
+     * Cierre por fechas (sin watermark): los totales de sistema salen del rango, no del cliente.
+     * El contado declarado se conserva; el desfase se recalcula y se vuelve a exigir motivo.
+     */
+    private CorteVentaRangoResponse recalcularSistemaPorRango(CorteVenta entity, CorteVentaDTO dto) {
+        CorteVentaRangoResponse rango = this.consultarRango(CorteVentaRangoRequest.builder()
+                .ultimoCorte(false)
+                .actual(false)
+                .fechaIni(entity.getFechaIni())
+                .fechaFin(entity.getFechaFin())
+                .build());
+        entity.setTotalSistema(rango.getTotal());
+        entity.setTotalVentasSistema(nz(rango.getTotalVentasSistema()));
+
+        Map<Long, CorteVentaRangoResponse.VentasTipoResumenDTO> porMedio = new HashMap<>();
+        if (rango.getVentasTipo() != null) {
+            for (CorteVentaRangoResponse.VentasTipoResumenDTO item : rango.getVentasTipo()) {
+                if (item.getMetodoPagoId() != null) {
+                    porMedio.put(item.getMetodoPagoId(), item);
+                }
+            }
+        }
+        if (entity.getVentasTipo() != null) {
+            for (VentasTipo vt : entity.getVentasTipo()) {
+                CorteVentaRangoResponse.VentasTipoResumenDTO res = porMedio.get(vt.getMetodoPagoId());
+                BigDecimal sistema = res == null ? BigDecimal.ZERO : nz(res.getTotalSistema());
+                vt.setTotalVentasSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalVentasSistema()));
+                vt.setTotalEgresosSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalEgresosSistema()));
+                vt.setTotalSistema(sistema);
+                if (vt.getTotal() != null) {
+                    vt.setDesfase(vt.getTotal().subtract(sistema));
+                }
+            }
+        }
+        if (dto.getVentasTipo() != null) {
+            for (VentasTipoDTO vt : dto.getVentasTipo()) {
+                CorteVentaRangoResponse.VentasTipoResumenDTO res = porMedio.get(vt.getMetodoPagoId());
+                BigDecimal sistema = res == null ? BigDecimal.ZERO : nz(res.getTotalSistema());
+                vt.setTotalVentasSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalVentasSistema()));
+                vt.setTotalEgresosSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalEgresosSistema()));
+                vt.setTotalSistema(sistema);
+                if (vt.getTotal() != null) {
+                    vt.setDesfase(vt.getTotal().subtract(sistema));
+                }
+            }
+        }
+        if (dto.getDetalles() != null) {
+            for (CorteVentaDetalleDTO d : dto.getDetalles()) {
+                CorteVentaRangoResponse.VentasTipoResumenDTO res = porMedio.get(d.getMetodoPagoId());
+                BigDecimal sistema = res == null ? BigDecimal.ZERO : nz(res.getTotalSistema());
+                d.setTotalVentasSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalVentasSistema()));
+                d.setTotalEgresosSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalEgresosSistema()));
+                d.setTotalMovimientosSistema(res == null ? BigDecimal.ZERO : nz(res.getTotalMovimientosSistema()));
+                d.setTotalSistema(sistema);
+                if (d.getTotal() != null) {
+                    d.setDesfase(d.getTotal().subtract(sistema));
+                }
+            }
+        }
+        validarMotivosDesfase(dto);
+        validarVentasTurnoNoCero(rango);
+        return rango;
+    }
+
+    /**
+     * Piso de ids ya cerrados por otro corte vigente que solapa el rango.
+     * [0] = max ultimoHistorialReciboId, [1] = max ultimoMovimientoOrigenFondosId.
+     * {@code excluirCorteId} es el corte que se divide: su propio watermark no puede ser el piso.
+     */
+    private long[] pisoDeCortesSolapados(LocalDateTime ini, LocalDateTime fin, Long excluirCorteId) {
+        return pisoDeCortes(repository.findSolapadosConRango(ini, fin), excluirCorteId);
+    }
+
+    /**
+     * Piso global: el máximo watermark de todos los cortes vigentes.
+     * No se elige por fechaCreacion: un corte insertado con fecha posterior (p. ej. turno
+     * simulado a las 18:33) dejaría fuera cierres posteriores con ids más altos y haría
+     * recontar los mismos tickets.
+     */
+    private long[] pisoDeTodosLosVigentes() {
+        return pisoDeCortes(repository.findByEstadoNotIn(CorteVentaRepository.ESTADOS_NO_VIGENTES), null);
+    }
+
+    private long[] pisoDeCortes(List<CorteVenta> cortes, Long excluirCorteId) {
+        long historial = 0L;
+        long movimiento = 0L;
+        for (CorteVenta corte : cortes) {
+            if (corte.getEstado() != null
+                    && CorteVentaRepository.ESTADOS_NO_VIGENTES.contains(corte.getEstado())) {
+                continue;
+            }
+            if (excluirCorteId != null && excluirCorteId.equals(corte.getId())) {
+                continue;
+            }
+            if (corte.getUltimoHistorialReciboId() != null) {
+                historial = Math.max(historial, corte.getUltimoHistorialReciboId());
+            }
+            if (corte.getUltimoMovimientoOrigenFondosId() != null) {
+                movimiento = Math.max(movimiento, corte.getUltimoMovimientoOrigenFondosId());
+            }
+        }
+        return new long[] { historial, movimiento };
+    }
+
+    private void validarVentasTurnoNoCero(CorteVentaRangoResponse rango) {
+        BigDecimal ventas = BigDecimal.ZERO;
+        BigDecimal cobranzas = BigDecimal.ZERO;
+        if (rango != null && rango.getVentasTipo() != null) {
+            for (CorteVentaRangoResponse.VentasTipoResumenDTO vt : rango.getVentasTipo()) {
+                ventas = ventas.add(nz(vt.getTotalVentasSistema()));
+                cobranzas = cobranzas.add(nz(vt.getTotalCobranzasSistema()));
+            }
+        } else if (rango != null) {
+            ventas = nz(rango.getTotalVentasSistema());
+        }
+        validarVentasTurnoNoCeroDesdeTotales(ventas, cobranzas);
+    }
+
+    private void validarVentasTurnoNoCeroDesdeTotales(BigDecimal ventas, BigDecimal cobranzas) {
+        if (nz(ventas).add(nz(cobranzas)).signum() == 0) {
+            throw new IllegalArgumentException("No se puede registrar el cierre: Ventas turno es 0.");
+        }
     }
 
     private void validarMotivosDesfase(CorteVentaDTO dto) {
@@ -362,17 +524,330 @@ public class CorteVentaServiceImpl implements CorteVentaService {
         if ("eliminado".equals(corte.getEstado())) {
             return true;
         }
-        CorteVenta ultimo = repository.findFirstByEstadoNotOrderByIdDesc("eliminado")
+        if ("dividido".equals(corte.getEstado())) {
+            throw new IllegalStateException(
+                    "El corte ya fue dividido; corrija los cortes generados a partir de él.");
+        }
+        CorteVenta ultimo = repository.findFirstByEstadoNotInOrderByIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES)
                 .orElseThrow(() -> new IllegalStateException("No existe un último corte vigente."));
         if (!ultimo.getId().equals(id)) {
             throw new IllegalStateException("Solo se puede eliminar el último corte de ventas vigente.");
         }
+        // Bloquea si CUALQUIER OF tocada por el corte (medios de pago y cajas destino) tuvo
+        // movimientos posteriores; se valida antes de revertir nada.
+        movimientoOrigenFondosService.validarCorteEliminable(id);
         movimientoOrigenFondosService.revertirAjustesCierre(id);
+        // Distribución antes que ventas: revertir el traslado acredita la caja del medio de pago,
+        // de modo que el posterior débito del reverso de ventas nunca deja saldo negativo.
+        movimientoOrigenFondosService.revertirDistribucionEfectivo(id);
         movimientoOrigenFondosService.revertirEntradasVentaCorte(id);
         corte.setEstado("eliminado");
         repository.save(corte);
         sincronizarEstadisticaDeCorte(corte);
         return true;
+    }
+
+    @Override
+    @Transactional
+    public DividirCorteResultDto dividirCorte(Long corteId, DividirCorteRequest request) {
+        if (!isAdmin()) {
+            throw new IllegalArgumentException("Solo un administrador puede dividir/editar un corte.");
+        }
+        if (request == null || request.getMotivo() == null || request.getMotivo().trim().isEmpty()) {
+            throw new IllegalArgumentException("El motivo es obligatorio para dividir o editar un corte.");
+        }
+        String motivo = request.getMotivo().trim();
+        if (motivo.length() > 500) {
+            throw new IllegalArgumentException("El motivo no puede superar 500 caracteres.");
+        }
+        CorteVenta corte = repository.findById(corteId)
+                .orElseThrow(() -> new IllegalArgumentException("Corte no encontrado: " + corteId));
+        if ("eliminado".equals(corte.getEstado()) || "dividido".equals(corte.getEstado())) {
+            throw new IllegalStateException("El corte ya está eliminado o dividido.");
+        }
+        CorteVenta ultimo = repository.findFirstByEstadoNotInOrderByIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES)
+                .orElseThrow(() -> new IllegalStateException("No existe un último corte vigente."));
+        if (!ultimo.getId().equals(corteId)) {
+            throw new IllegalStateException("Solo se puede dividir/editar el último corte de ventas vigente.");
+        }
+        if (correccionRepository.existsByCorteOriginalId(corteId)) {
+            throw new IllegalStateException("Este corte ya tiene una corrección registrada.");
+        }
+
+        List<DividirCorteRequest.Particion> particiones = request.getParticiones();
+        if (particiones == null || particiones.isEmpty()) {
+            throw new IllegalArgumentException("Debe indicar al menos una partición.");
+        }
+        particiones = particiones.stream()
+                .sorted((a, b) -> a.getFechaDesde().compareTo(b.getFechaDesde()))
+                .collect(Collectors.toList());
+        validarParticiones(particiones, corte);
+
+        String usuarioId = SecurityContextHelper.getUserId() != null
+                ? SecurityContextHelper.getUserId().toString()
+                : corte.getUsuarioId();
+
+        if (particiones.size() == 1) {
+            // Modo editor: mismo rango, no se restructura el ledger. Solo deja traza.
+            CorteVentaCorreccion correccion = correccionRepository.save(CorteVentaCorreccion.builder()
+                    .corteOriginalId(corteId)
+                    .tipo("EDICION")
+                    .estado("creado")
+                    .motivo(motivo)
+                    .usuarioId(usuarioId)
+                    .totalVentasOriginal(nz(corte.getTotalVentasSistema()))
+                    .rangoIniOriginal(corte.getFechaIni())
+                    .rangoFinOriginal(corte.getFechaFin())
+                    .build());
+            correccionDetalleRepository.save(CorteVentaCorreccionDetalle.builder()
+                    .correccionId(correccion.getId())
+                    .corteNuevoId(corteId)
+                    .fechaDesde(corte.getFechaIni())
+                    .fechaHasta(corte.getFechaFin())
+                    .orden(0)
+                    .build());
+            return DividirCorteResultDto.builder()
+                    .ok(true)
+                    .correccionId(correccion.getId())
+                    .tipo("EDICION")
+                    .corteOriginalId(corteId)
+                    .cortesNuevosIds(Collections.emptyList())
+                    .build();
+        }
+
+        // --- SPLIT completo (N >= 2) ---
+        OrigenFondos caja = requireOrigenPorNombres("Caja: Efectivo", "Caja Efectivo");
+        OrigenFondos menor = requireOrigenPorNombres("Caja Menor");
+        OrigenFondos general = requireOrigenPorNombres("Caja General", "Caja general / Fondo administracion");
+
+        // Montos originalmente distribuidos por este corte (para validar el prorrateo).
+        BigDecimal montoMenorOriginal = sumaDistribucion(corteId, menor.getId());
+        BigDecimal montoGeneralOriginal = sumaDistribucion(corteId, general.getId());
+        BigDecimal sumaMenorParticiones = particiones.stream()
+                .map(p -> nz(p.getMontoCajaMenor())).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal sumaGeneralParticiones = particiones.stream()
+                .map(p -> nz(p.getMontoCajaGeneral())).reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (sumaMenorParticiones.compareTo(montoMenorOriginal) != 0) {
+            throw new IllegalArgumentException(
+                    "La suma del prorrateo a Caja Menor (" + sumaMenorParticiones
+                            + ") debe igualar el monto original distribuido (" + montoMenorOriginal + ").");
+        }
+        if (sumaGeneralParticiones.compareTo(montoGeneralOriginal) != 0) {
+            throw new IllegalArgumentException(
+                    "La suma del prorrateo a Caja General (" + sumaGeneralParticiones
+                            + ") debe igualar el monto original distribuido (" + montoGeneralOriginal + ").");
+        }
+
+        // Resumen de cada partición (misma lógica del cierre de turno) ANTES de tocar el ledger:
+        // si las particiones no cubren exactamente las ventas del corte original, se aborta aquí
+        // sin haber reversado ni creado nada.
+        List<CorteVentaRangoResponse> resumenes = new ArrayList<>();
+        BigDecimal totalVentasReparticionado = BigDecimal.ZERO;
+        for (DividirCorteRequest.Particion particion : particiones) {
+            CorteVentaRangoResponse rango = this.consultarRango(CorteVentaRangoRequest.builder()
+                    .ultimoCorte(false)
+                    .actual(false)
+                    .fechaIni(particion.getFechaDesde())
+                    .fechaFin(particion.getFechaHasta())
+                    .excluirCorteId(corteId)
+                    .build());
+            resumenes.add(rango);
+            totalVentasReparticionado = totalVentasReparticionado.add(nz(rango.getTotalVentasSistema()));
+        }
+        if (totalVentasReparticionado.compareTo(nz(corte.getTotalVentasSistema())) != 0) {
+            throw new IllegalArgumentException(
+                    "Las particiones no cubren exactamente las ventas del corte original: repartido "
+                            + totalVentasReparticionado + " vs " + nz(corte.getTotalVentasSistema())
+                            + ". Ajuste las fechas: no deben quedar ventas fuera de las particiones"
+                            + " ni contarse dos veces en un borde compartido.");
+        }
+
+        CorteVentaCorreccion correccion = correccionRepository.save(CorteVentaCorreccion.builder()
+                .corteOriginalId(corteId)
+                .tipo("SPLIT")
+                .estado("creado")
+                .motivo(motivo)
+                .usuarioId(usuarioId)
+                .totalVentasOriginal(nz(corte.getTotalVentasSistema()))
+                .rangoIniOriginal(corte.getFechaIni())
+                .rangoFinOriginal(corte.getFechaFin())
+                .build());
+        Long correccionId = correccion.getId();
+
+        // 1) Revertir el corte original (reverso + puente; incondicional, a diferencia de delete()).
+        movimientoOrigenFondosService.revertirParaSplit(corteId, correccionId);
+        corte.setEstado("dividido");
+        repository.save(corte);
+
+        // 2) Re-corte por partición, reutilizando la lógica de cierre de turno + distribución.
+        List<Long> cortesNuevosIds = new ArrayList<>();
+        CorteVenta ultimoNuevo = null;
+        int orden = 0;
+        for (DividirCorteRequest.Particion particion : particiones) {
+            CorteVentaRangoResponse rango = resumenes.get(orden);
+
+            CorteVenta nuevo = CorteVenta.builder()
+                    .usuarioId(usuarioId)
+                    .fechaCreacion(DateUtils.obtenerFechaSistema())
+                    .fechaIni(particion.getFechaDesde())
+                    .fechaFin(particion.getFechaHasta())
+                    .totalVentasSistema(nz(rango.getTotalVentasSistema()))
+                    .totalSistema(rango.getTotal())
+                    .estado("revisada")
+                    .revisadoPor(usuarioId)
+                    .fechaRevision(DateUtils.obtenerFechaSistema())
+                    .observacion("Generado por SPLIT (corrección #" + correccionId + ") del corte #" + corteId)
+                    .origenSplitId(correccionId)
+                    .distribucionEfectivoEstado("CONFIRMADA")
+                    .baseSiguienteEfectivo(orden == particiones.size() - 1 ? corte.getBaseSiguienteEfectivo() : BigDecimal.ZERO)
+                    .build();
+            historialReciboRepository.findMaxIdByFechaCreacionBetween(particion.getFechaDesde(), particion.getFechaHasta())
+                    .ifPresent(nuevo::setUltimoHistorialReciboId);
+            nuevo = repository.save(nuevo);
+            Long nuevoId = nuevo.getId();
+            cortesNuevosIds.add(nuevoId);
+
+            List<CorteVentaDetalle> detalles = new ArrayList<>();
+            int ordenDetalle = 0;
+            if (rango.getVentasTipo() != null) {
+                for (CorteVentaRangoResponse.VentasTipoResumenDTO vt : rango.getVentasTipo()) {
+                    BigDecimal ventas = nz(vt.getTotalVentasSistema());
+                    if (ventas.compareTo(BigDecimal.ZERO) <= 0) {
+                        continue;
+                    }
+                    detalles.add(CorteVentaDetalle.builder()
+                            .corteVentaId(nuevoId)
+                            .metodoPagoId(vt.getMetodoPagoId())
+                            .totalVentasSistema(ventas)
+                            .totalSistema(ventas)
+                            .modoCaptura("SOLO_VISIBLE")
+                            .revisionEstado("OK")
+                            .ajusteGenerado(false)
+                            .orden(ordenDetalle++)
+                            .build());
+                }
+            }
+            detalleRepository.saveAll(detalles);
+            movimientoOrigenFondosService.registrarEntradasVentaCorte(nuevoId, detalles);
+
+            BigDecimal montoMenor = nz(particion.getMontoCajaMenor());
+            BigDecimal montoGeneral = nz(particion.getMontoCajaGeneral());
+            String obsDistribucion = "Distribución de efectivo corte #" + nuevoId
+                    + " (SPLIT corrección #" + correccionId + " del corte #" + corteId + ")";
+            if (montoMenor.compareTo(BigDecimal.ZERO) > 0) {
+                movimientoOrigenFondosService.registrarTrasladoDistribucion(
+                        caja.getId(), menor.getId(), montoMenor, nuevoId, obsDistribucion);
+            }
+            if (montoGeneral.compareTo(BigDecimal.ZERO) > 0) {
+                movimientoOrigenFondosService.registrarTrasladoDistribucion(
+                        caja.getId(), general.getId(), montoGeneral, nuevoId, obsDistribucion);
+            }
+            movimientoOrigenFondosRepository.findMaxId().ifPresent(nuevo::setUltimoMovimientoOrigenFondosId);
+            persistirKpisSnapshot(nuevo, detalles, rango);
+            ultimoNuevo = repository.save(nuevo);
+
+            correccionDetalleRepository.save(CorteVentaCorreccionDetalle.builder()
+                    .correccionId(correccionId)
+                    .corteNuevoId(nuevoId)
+                    .fechaDesde(particion.getFechaDesde())
+                    .fechaHasta(particion.getFechaHasta())
+                    .orden(orden)
+                    .build());
+            orden++;
+        }
+
+        // 3) Cerrar el puente ahora que el re-corte ya posteó sus nuevas entradas de traslado.
+        movimientoOrigenFondosService.cerrarPuenteSplit(corteId, correccionId);
+
+        // El cierre del puente genera movimientos POSTERIORES al último corte creado. Si quedaran
+        // fuera de su watermark, el siguiente cierre de turno tomaría como Base el saldo con el
+        // puente todavía abierto (inflado) y no los vería en la columna Movimientos, porque
+        // AJUSTE_PUENTE_SPLIT está excluido de ese filtro. Se amplía el watermark del último corte.
+        if (ultimoNuevo != null) {
+            final CorteVenta destinoWatermark = ultimoNuevo;
+            movimientoOrigenFondosRepository.findMaxId().ifPresent(maxId -> {
+                Long actual = destinoWatermark.getUltimoMovimientoOrigenFondosId();
+                if (actual == null || maxId > actual) {
+                    destinoWatermark.setUltimoMovimientoOrigenFondosId(maxId);
+                    repository.save(destinoWatermark);
+                }
+            });
+        }
+
+        sincronizarEstadisticaDeCorte(corte);
+        return DividirCorteResultDto.builder()
+                .ok(true)
+                .correccionId(correccionId)
+                .tipo("SPLIT")
+                .corteOriginalId(corteId)
+                .cortesNuevosIds(cortesNuevosIds)
+                .build();
+    }
+
+    @Override
+    public DistribucionOriginalCorteDto obtenerDistribucionOriginal(Long corteId) {
+        repository.findById(corteId)
+                .orElseThrow(() -> new IllegalArgumentException("Corte no encontrado: " + corteId));
+        OrigenFondos menor = requireOrigenPorNombres("Caja Menor");
+        OrigenFondos general = requireOrigenPorNombres("Caja General", "Caja general / Fondo administracion");
+        return DistribucionOriginalCorteDto.builder()
+                .corteVentaId(corteId)
+                .cajaMenorId(menor.getId())
+                .montoCajaMenor(sumaDistribucion(corteId, menor.getId()))
+                .cajaGeneralId(general.getId())
+                .montoCajaGeneral(sumaDistribucion(corteId, general.getId()))
+                .build();
+    }
+
+    private BigDecimal sumaDistribucion(Long corteVentaId, Integer origenDestinoId) {
+        return movimientoOrigenFondosRepository
+                .findByOrigenTipoAndIdReferenciaOrderByIdAsc("DISTRIBUCION", corteVentaId)
+                .stream()
+                .filter(m -> m.getOrigenFondosId().equals(origenDestinoId))
+                .filter(m -> m.getImpacto().compareTo(BigDecimal.ZERO) > 0)
+                .map(MovimientoOrigenFondos::getImpacto)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+
+    /**
+     * Las particiones deben caber dentro del rango del corte original y no solaparse, pero SÍ se
+     * permiten huecos entre ellas (p. ej. terminar una a las 23:59:59 y empezar la siguiente a las
+     * 00:00:00 del día siguiente, para que cada corte nuevo quede en su propio día de calendario:
+     * Ingresos agrupa por la fecha de inicio del corte). La cobertura total se garantiza aparte,
+     * comparando la suma de ventas de las particiones contra el total del corte original.
+     * <p>
+     * Nota: las consultas de ventas son inclusivas en ambos extremos, así que dos particiones que
+     * comparten exactamente el mismo instante de borde pueden contar dos veces un ticket ubicado
+     * justo ahí; dejar un hueco de al menos un segundo lo evita.
+     */
+    private void validarParticiones(List<DividirCorteRequest.Particion> particiones, CorteVenta corte) {
+        for (DividirCorteRequest.Particion p : particiones) {
+            if (p.getFechaDesde() == null || p.getFechaHasta() == null) {
+                throw new IllegalArgumentException("Cada partición requiere fechaDesde y fechaHasta.");
+            }
+            if (!p.getFechaHasta().isAfter(p.getFechaDesde())) {
+                throw new IllegalArgumentException("fechaHasta debe ser posterior a fechaDesde en cada partición.");
+            }
+            if (p.getFechaDesde().isBefore(corte.getFechaIni())) {
+                throw new IllegalArgumentException(
+                        "Ninguna partición puede iniciar antes del corte original ("
+                                + corte.getFechaIni() + ").");
+            }
+            if (p.getFechaHasta().isAfter(corte.getFechaFin())) {
+                throw new IllegalArgumentException(
+                        "Ninguna partición puede terminar después del corte original ("
+                                + corte.getFechaFin() + ").");
+            }
+        }
+        for (int i = 1; i < particiones.size(); i++) {
+            LocalDateTime finAnterior = particiones.get(i - 1).getFechaHasta();
+            LocalDateTime iniActual = particiones.get(i).getFechaDesde();
+            if (iniActual.isBefore(finAnterior)) {
+                throw new IllegalArgumentException(
+                        "Las particiones no pueden solaparse: la partición " + (i + 1)
+                                + " inicia en " + iniActual + " pero la anterior termina en " + finAnterior + ".");
+            }
+        }
     }
 
     private void sincronizarEstadisticaDeCorte(CorteVenta corte) {
@@ -493,19 +968,16 @@ public class CorteVentaServiceImpl implements CorteVentaService {
 
         if (request.isUltimoCorte()) {
             Optional<CorteVenta> ultimoCorteVentaOpt =
-                    repository.findFirstByEstadoNotOrderByFechaCreacionDesc("eliminado");
+                    repository.findFirstByEstadoNotInOrderByIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES);
             Optional<HistorialRecibo> posteriorHistorialRecibo;
 
             if (ultimoCorteVentaOpt.isPresent()) {
                 CorteVenta ultimoCorteVenta = ultimoCorteVentaOpt.get();
                 ultimoCorteVentaRef = ultimoCorteVenta;
                 response.setUltimoCorte(ultimoCorteVenta.getFechaCreacion());
-                if (ultimoCorteVenta.getUltimoMovimientoOrigenFondosId() != null) {
-                    movimientoAfterId = ultimoCorteVenta.getUltimoMovimientoOrigenFondosId();
-                }
-                if (ultimoCorteVenta.getUltimoHistorialReciboId() != null) {
-                    historialAfterId = ultimoCorteVenta.getUltimoHistorialReciboId();
-                }
+                long[] pisoVigentes = pisoDeTodosLosVigentes();
+                movimientoAfterId = pisoVigentes[1];
+                historialAfterId = pisoVigentes[0];
                 // Base: efectivo post-distribución; el resto = saldo OF al watermark
                 // (no el Contado del corte: en dump prod no hay ledger y ese total infla QR/Nequi).
                 if (ultimoCorteVenta.getBaseSiguienteEfectivo() != null) {
@@ -598,9 +1070,15 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                     request.getFechaIni(), request.getFechaFin());
             
             otrosCortes = intersectados.stream()
-                    .filter(c -> !"eliminado".equals(c.getEstado()))
+                    .filter(c -> !CorteVentaRepository.ESTADOS_NO_VIGENTES.contains(c.getEstado()))
                     .map(this::convertToDTO)
                     .collect(Collectors.toList());
+            if (request.getFechaIni() != null && request.getFechaFin() != null) {
+                long[] piso = pisoDeCortesSolapados(
+                        request.getFechaIni(), request.getFechaFin(), request.getExcluirCorteId());
+                historialAfterId = piso[0];
+                movimientoAfterId = piso[1];
+            }
         }
 
         response.setOtrosCortesIntersectados(otrosCortes);
@@ -623,17 +1101,35 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                 ventasPorMedio = toResumenMap(
                         historialReciboPagoRepository.findResumenVentasPorMetodoPagoAfterId(
                                 historialAfterId, finVentasWatermark));
+            } else if (historialAfterId > 0L) {
+                ventasPorMedio = toResumenMap(
+                        historialReciboPagoRepository.findResumenVentasPorMetodoPagoAfterIdEntre(
+                                historialAfterId, response.getFechaIni(), finVentas));
             } else {
                 ventasPorMedio = toResumenMap(
                         historialReciboPagoRepository.findResumenVentasPorMetodoPago(
                                 response.getFechaIni(), finVentas));
             }
-            Map<Long, BigDecimal> egresosPorMedio = toResumenMap(
-                    egresoRepository.findResumenEgresosPorMetodoPago(
-                            response.getFechaIni(),
-                            finEgresos,
-                            response.getFechaIni().toLocalDate(),
-                            finEgresos.toLocalDate()));
+            // Egresos del turno: con watermark cuando el cierre arranca del último corte, igual
+            // que ventas y movimientos. Por fechas se colaban egresos del corte anterior (el
+            // rango empieza el mismo día) que la Base ya tenía descontados.
+            Map<Long, BigDecimal> egresosPorMedio;
+            if (request.isUltimoCorte()) {
+                egresosPorMedio = toResumenMap(
+                        egresoRepository.findResumenEgresosPorMetodoPagoAfterId(
+                                movimientoAfterId, finEgresos));
+            } else if (movimientoAfterId > 0L) {
+                egresosPorMedio = toResumenMap(
+                        egresoRepository.findResumenEgresosPorMetodoPagoAfterIdEntre(
+                                movimientoAfterId, response.getFechaIni(), finEgresos));
+            } else {
+                egresosPorMedio = toResumenMap(
+                        egresoRepository.findResumenEgresosPorMetodoPago(
+                                response.getFechaIni(),
+                                finEgresos,
+                                response.getFechaIni().toLocalDate(),
+                                finEgresos.toLocalDate()));
+            }
 
             // Columna «movimientos»: excluye egresos documento y posteos de venta del corte.
             // QR_MONTO_DISTINTO se incluye aunque el tipo sea SALIDA_EGRESO (ver query del repo).
@@ -651,12 +1147,43 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                                 movimientoAfterId,
                                 finEgresos,
                                 excluidosMov));
+            } else if (movimientoAfterId > 0L) {
+                movimientosPorMedio = toResumenMap(
+                        movimientoOrigenFondosRepository.findResumenMovimientosPorMetodoPagoAfterIdEntre(
+                                movimientoAfterId,
+                                response.getFechaIni(),
+                                finEgresos,
+                                excluidosMov));
             } else {
                 movimientosPorMedio = toResumenMap(
                         movimientoOrigenFondosRepository.findResumenMovimientosPorMetodoPago(
                                 response.getFechaIni(),
                                 finEgresos,
                                 excluidosMov));
+            }
+
+            // Cobranzas CxC aparte: viven dentro de «movimientos», pero el cierre las necesita
+            // separadas para el indicador «Vendido» (ventas + cobranzas).
+            Map<Long, BigDecimal> cobranzasPorMedio;
+            if (request.isUltimoCorte()) {
+                cobranzasPorMedio = toResumenMap(
+                        movimientoOrigenFondosRepository.findResumenPorTipoYMetodoPagoAfterId(
+                                movimientoAfterId,
+                                finEgresos,
+                                TipoMovimientoOrigenFondos.ENTRADA_COBRANZA));
+            } else if (movimientoAfterId > 0L) {
+                cobranzasPorMedio = toResumenMap(
+                        movimientoOrigenFondosRepository.findResumenPorTipoYMetodoPagoAfterIdEntre(
+                                movimientoAfterId,
+                                response.getFechaIni(),
+                                finEgresos,
+                                TipoMovimientoOrigenFondos.ENTRADA_COBRANZA));
+            } else {
+                cobranzasPorMedio = toResumenMap(
+                        movimientoOrigenFondosRepository.findResumenPorTipoYMetodoPago(
+                                response.getFechaIni(),
+                                finEgresos,
+                                TipoMovimientoOrigenFondos.ENTRADA_COBRANZA));
             }
 
             Set<Long> medios = new HashSet<>();
@@ -672,12 +1199,14 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                         BigDecimal ventas = ventasPorMedio.getOrDefault(metodoPagoId, BigDecimal.ZERO);
                         BigDecimal egresos = egresosPorMedio.getOrDefault(metodoPagoId, BigDecimal.ZERO);
                         BigDecimal movimientos = movimientosPorMedio.getOrDefault(metodoPagoId, BigDecimal.ZERO);
+                        BigDecimal cobranzas = cobranzasPorMedio.getOrDefault(metodoPagoId, BigDecimal.ZERO);
                         return CorteVentaRangoResponse.VentasTipoResumenDTO.builder()
                                 .metodoPagoId(metodoPagoId)
                                 .base(base)
                                 .totalVentasSistema(ventas)
                                 .totalEgresosSistema(egresos)
                                 .totalMovimientosSistema(movimientos)
+                                .totalCobranzasSistema(cobranzas)
                                 .totalSistema(base.add(ventas).subtract(egresos).add(movimientos))
                                 .build();
                     })
@@ -790,11 +1319,11 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                         .map(this::toDetalleDTO)
                         .collect(Collectors.toList());
         boolean ultimoVigente = entity.getId() != null
-                && repository.findFirstByEstadoNotOrderByIdDesc("eliminado")
+                && repository.findFirstByEstadoNotInOrderByIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES)
                         .map(c -> c.getId().equals(entity.getId()))
                         .orElse(false);
 
-        return CorteVentaDTO.builder()
+        CorteVentaDTO dto = CorteVentaDTO.builder()
                 .id(entity.getId())
                 .usuarioId(entity.getUsuarioId())
                 .fechaCreacion(entity.getFechaCreacion())
@@ -809,6 +1338,12 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                 .totalVentasSistema(entity.getTotalVentasSistema() != null
                         ? entity.getTotalVentasSistema()
                         : sumarVentasSistemaDto(detalles, ventasTipoDTOList))
+                .kpiVentasTurno(entity.getKpiVentasTurno())
+                .kpiEfectivoDisponible(entity.getKpiEfectivoDisponible())
+                .kpiMediosElectronicos(entity.getKpiMediosElectronicos())
+                .kpiTotalDisponible(entity.getKpiTotalDisponible())
+                .kpiCartera(entity.getKpiCartera())
+                .kpiCarteraCobrada(entity.getKpiCarteraCobrada())
                 .ventasTipo(ventasTipoDTOList)
                 .detalles(detalles)
                 .estado(entity.getEstado())
@@ -816,6 +1351,22 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                 .revisadoPor(entity.getRevisadoPor())
                 .fechaRevision(entity.getFechaRevision())
                 .ultimoVigente(ultimoVigente)
+                .build();
+        anexarComparacionKpis(dto, entity);
+        return dto;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public CorteKpiReferenciaDto obtenerKpiReferencia() {
+        CorteVenta anterior = repository
+                .findFirstByEstadoNotInOrderByIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES)
+                .orElse(null);
+        return CorteKpiReferenciaDto.builder()
+                .kpiCarteraAnterior(anterior == null ? null : nz(anterior.getKpiCartera()))
+                .kpiCarteraAnteriorFecha(anterior == null ? null : anterior.getFechaFin())
+                .kpiVentasTurnoReferencia(anterior == null ? null : ventasDeCorte(anterior))
+                .kpiVentasTurnoReferenciaFecha(anterior == null ? null : anterior.getFechaFin())
                 .build();
     }
 
@@ -885,7 +1436,7 @@ public class CorteVentaServiceImpl implements CorteVentaService {
     @Transactional
     public DistribucionEfectivoPendienteDto obtenerDistribucionPendiente() {
         Optional<CorteVenta> ultimoOpt =
-                repository.findFirstByEstadoNotOrderByFechaCreacionDesc("eliminado");
+                repository.findFirstByEstadoNotInOrderByIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES);
         if (ultimoOpt.isEmpty()) {
             return DistribucionEfectivoPendienteDto.builder().pendiente(false).build();
         }
@@ -996,7 +1547,7 @@ public class CorteVentaServiceImpl implements CorteVentaService {
 
     @Override
     public BaseInicialPendienteDto obtenerBaseInicialPendiente() {
-        boolean hayCorte = repository.findFirstByEstadoNotOrderByFechaCreacionDesc("eliminado").isPresent();
+        boolean hayCorte = repository.findFirstByEstadoNotInOrderByFechaCreacionDescIdDesc(CorteVentaRepository.ESTADOS_NO_VIGENTES).isPresent();
         boolean hayBaseInicial = movimientoOrigenFondosRepository.existsByOrigenTipo(
                 MovimientoOrigenFondosServiceImpl.ORIGEN_TIPO_BASE_INICIAL);
         if (hayCorte || hayBaseInicial) {
@@ -1085,6 +1636,202 @@ public class CorteVentaServiceImpl implements CorteVentaService {
                 && SecurityContextHelper.getUser().getRoles().stream()
                         .anyMatch(r -> "admin".equalsIgnoreCase(r.getSigla())
                                 || "admin".equalsIgnoreCase(r.getNombre()));
+    }
+
+    /**
+     * Copia de los indicadores al registrar: la vista Ver no debe recalcular contra el ledger
+     * posterior (ingresos/egresos posteriores distorsionarían el cierre de ese momento).
+     */
+    private void persistirKpisSnapshot(
+            CorteVenta corte,
+            List<CorteVentaDetalle> detalles,
+            CorteVentaRangoResponse rango) {
+        BigDecimal ventas = BigDecimal.ZERO;
+        BigDecimal cobranzas = BigDecimal.ZERO;
+        if (rango != null && rango.getVentasTipo() != null) {
+            for (CorteVentaRangoResponse.VentasTipoResumenDTO vt : rango.getVentasTipo()) {
+                ventas = ventas.add(nz(vt.getTotalVentasSistema()));
+                cobranzas = cobranzas.add(nz(vt.getTotalCobranzasSistema()));
+            }
+        } else {
+            ventas = nz(corte.getTotalVentasSistema());
+        }
+
+        BigDecimal efectivo = BigDecimal.ZERO;
+        BigDecimal medios = BigDecimal.ZERO;
+        if (detalles != null) {
+            for (CorteVentaDetalle d : detalles) {
+                BigDecimal real = nz(d.getTotal());
+                if (esFilaFisica(d)) {
+                    efectivo = efectivo.add(real);
+                } else {
+                    medios = medios.add(real);
+                }
+            }
+        }
+        efectivo = efectivo.add(saldoOtrasCajasFisicas());
+
+        corte.setKpiVentasTurno(ventas.add(cobranzas));
+        corte.setKpiEfectivoDisponible(efectivo);
+        corte.setKpiMediosElectronicos(medios);
+        corte.setKpiTotalDisponible(efectivo.add(medios));
+        corte.setKpiCartera(nz(cuentaPorCobrarRepository.sumSaldoVigente()));
+        corte.setKpiCarteraCobrada(nz(cuentaPorCobrarRepository.sumCobradaVigente()));
+        repository.save(corte);
+    }
+
+    private boolean esFilaFisica(CorteVentaDetalle d) {
+        OrigenFondos of = resolverOfDetalle(d);
+        return of != null && of.getNaturaleza() == NaturalezaOrigenFondos.FISICA;
+    }
+
+    private OrigenFondos resolverOfDetalle(CorteVentaDetalle d) {
+        if (d.getOrigenFondosId() != null) {
+            return origenFondosRepository.findById(d.getOrigenFondosId()).orElse(null);
+        }
+        if (d.getMetodoPagoId() != null) {
+            return origenFondosRepository.findByMetodoPagoId(d.getMetodoPagoId()).orElse(null);
+        }
+        return null;
+    }
+
+    private BigDecimal saldoOtrasCajasFisicas() {
+        BigDecimal sum = BigDecimal.ZERO;
+        for (OrigenFondos of : origenFondosRepository.findByActivoTrueOrderByOrdenAscIdAsc()) {
+            if (of.getNaturaleza() != NaturalezaOrigenFondos.FISICA) {
+                continue;
+            }
+            if (of.getMetodoPagoId() != null) {
+                continue;
+            }
+            if (esTipoDuenos(of)) {
+                continue;
+            }
+            sum = sum.add(nz(movimientoOrigenFondosService.calcularSaldo(of.getId())));
+        }
+        return sum;
+    }
+
+    private boolean esTipoDuenos(OrigenFondos of) {
+        if (of.getTipoOrigenFondos() == null || of.getTipoOrigenFondos().getCodigo() == null) {
+            return false;
+        }
+        return "DUENOS".equalsIgnoreCase(of.getTipoOrigenFondos().getCodigo().trim());
+    }
+
+    private void anexarComparacionKpis(CorteVentaDTO dto, CorteVenta entity) {
+        if (entity.getId() == null) {
+            return;
+        }
+        CorteVenta anterior = repository
+                .findFirstByIdLessThanAndEstadoNotInOrderByIdDesc(
+                        entity.getId(), CorteVentaRepository.ESTADOS_NO_VIGENTES)
+                .orElse(null);
+        if (entity.getKpiCartera() != null && anterior != null) {
+            BigDecimal prev = nz(anterior.getKpiCartera());
+            int cmp = entity.getKpiCartera().compareTo(prev);
+            dto.setKpiCarteraDireccion(cmp > 0 ? "SUBE" : cmp < 0 ? "BAJA" : "IGUAL");
+            if (prev.compareTo(BigDecimal.ZERO) == 0) {
+                dto.setKpiCarteraDeltaPct(cmp == 0 ? BigDecimal.ZERO : new BigDecimal("100.0"));
+            } else {
+                BigDecimal pct = entity.getKpiCartera().subtract(prev)
+                        .multiply(new BigDecimal("100"))
+                        .divide(prev, 1, RoundingMode.HALF_UP)
+                        .abs();
+                dto.setKpiCarteraDeltaPct(pct);
+            }
+        }
+
+        BigDecimal ventasActual = entity.getKpiVentasTurno() != null
+                ? entity.getKpiVentasTurno()
+                : nz(entity.getTotalVentasSistema());
+        if (anterior != null) {
+            BigDecimal ref = ventasDeCorte(anterior);
+            BigDecimal delta = ventasActual.subtract(ref);
+            int cmp = delta.compareTo(BigDecimal.ZERO);
+            dto.setKpiVentasTurnoDelta(delta);
+            dto.setKpiVentasTurnoReferenciaFecha(anterior.getFechaFin());
+            dto.setKpiVentasTurnoDireccion(cmp > 0 ? "SUBE" : cmp < 0 ? "BAJA" : "IGUAL");
+        }
+    }
+
+    /**
+     * Ventas del día anterior (todos los cortes vigentes de ese calendario).
+     * Si ayer no hubo cierre, toma el último día con corte en 7 días.
+     * Usa snapshot si existe; si no, {@code totalVentasSistema}.
+     */
+    private VentasDiaRef ventasDelDiaAnterior(LocalDate diaActual, Long excluirId) {
+        LocalDateTime inicioAyer = diaActual.minusDays(1).atStartOfDay();
+        LocalDateTime inicioHoy = diaActual.atStartOfDay();
+        List<CorteVenta> ayer = repository
+                .findByEstadoNotInAndFechaFinGreaterThanEqualAndFechaFinLessThanOrderByFechaFinAscIdAsc(
+                        CorteVentaRepository.ESTADOS_NO_VIGENTES, inicioAyer, inicioHoy);
+        VentasDiaRef deAyer = sumarVentasDelDia(ayer, excluirId);
+        if (deAyer != null) {
+            return deAyer;
+        }
+        LocalDateTime desde7 = diaActual.minusDays(7).atStartOfDay();
+        List<CorteVenta> semana = repository
+                .findByEstadoNotInAndFechaFinGreaterThanEqualAndFechaFinLessThanOrderByFechaFinAscIdAsc(
+                        CorteVentaRepository.ESTADOS_NO_VIGENTES, desde7, inicioHoy);
+        LocalDate ultimoDia = null;
+        for (CorteVenta c : semana) {
+            if (c.getId().equals(excluirId) || c.getFechaFin() == null) {
+                continue;
+            }
+            LocalDate d = c.getFechaFin().toLocalDate();
+            if (ultimoDia == null || d.isAfter(ultimoDia)) {
+                ultimoDia = d;
+            }
+        }
+        if (ultimoDia == null) {
+            return new VentasDiaRef(BigDecimal.ZERO, diaActual.minusDays(1).atStartOfDay());
+        }
+        List<CorteVenta> delDia = new ArrayList<>();
+        for (CorteVenta c : semana) {
+            if (c.getId().equals(excluirId) || c.getFechaFin() == null) {
+                continue;
+            }
+            if (ultimoDia.equals(c.getFechaFin().toLocalDate())) {
+                delDia.add(c);
+            }
+        }
+        return sumarVentasDelDia(delDia, excluirId);
+    }
+
+    private VentasDiaRef sumarVentasDelDia(List<CorteVenta> cortes, Long excluirId) {
+        BigDecimal total = BigDecimal.ZERO;
+        LocalDateTime fecha = null;
+        int n = 0;
+        for (CorteVenta c : cortes) {
+            if (c.getId().equals(excluirId)) {
+                continue;
+            }
+            total = total.add(ventasDeCorte(c));
+            LocalDateTime f = c.getFechaFin() != null ? c.getFechaFin() : c.getFechaCreacion();
+            if (fecha == null || (f != null && f.isAfter(fecha))) {
+                fecha = f;
+            }
+            n++;
+        }
+        if (n == 0) {
+            return null;
+        }
+        return new VentasDiaRef(total, fecha);
+    }
+
+    private BigDecimal ventasDeCorte(CorteVenta c) {
+        return c.getKpiVentasTurno() != null ? nz(c.getKpiVentasTurno()) : nz(c.getTotalVentasSistema());
+    }
+
+    private static final class VentasDiaRef {
+        private final BigDecimal total;
+        private final LocalDateTime fecha;
+
+        private VentasDiaRef(BigDecimal total, LocalDateTime fecha) {
+            this.total = total;
+            this.fecha = fecha;
+        }
     }
 
     private BigDecimal nz(BigDecimal value) {

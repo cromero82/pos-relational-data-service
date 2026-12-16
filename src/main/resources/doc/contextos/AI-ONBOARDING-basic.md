@@ -2,7 +2,6 @@
 
 **Fecha de corte:** 2026-08-05 (rev. tarde: egreso sin MP + reset v2)  
 **Contexto / fork:** trabajo de **movimientos / orígenes de fondos / cierres**  
-**Branches:** BE `dian-v2` · FE `dian-version`  
 **Propósito:** punto de entrada para cualquier IA o desarrollador que retome el trabajo.  
 **Rutas locales (macOS):** `/Users/carlosromero/Documents/dev/repos/...`
 
@@ -20,7 +19,7 @@
 | [`AI-HANDOFF-FINANZAS-2026-08.md`](./AI-HANDOFF-FINANZAS-2026-08.md) | Orígenes, ledger, egresos, cierre, distribución, base inicial, **reset** |
 | [`AI-HANDOFF-SANDBOX-SIMULAR-DIA-2026-09.md`](./AI-HANDOFF-SANDBOX-SIMULAR-DIA-2026-09.md) | **Pendiente:** reloj sandbox + simular día 01/02/03 y 2 cortes el mismo día |
 | [`AI-HANDOFF-MONITOR-2026-08.md`](./AI-HANDOFF-MONITOR-2026-08.md) | Botón **Monitor** (bug-reporter), HAR JSON, Ver detalle |
-| [`database/README-SPRINTS.md`](./database/README-SPRINTS.md) | Orden SQL / migrate prod→dian-v2 |
+| `database/` (SQL `NN_…`) | Migraciones: cada cambio de BD se agrega como SQL `NN_…` |
 | [`AI-CONTEXT.md`](./AI-CONTEXT.md) | Logs BE → InfluxDB (no finanzas; no confundir con Monitor FE) |
 | [`contexto-legal-pos-responsabilidad.md`](./contexto-legal-pos-responsabilidad.md) | Diseño legal / responsabilidad POS CO |
 | [`AI-ONBOARDING-v2.md`](./AI-ONBOARDING-v2.md) | Histórico monitoreo (abr 2026); no verdad financiera |
@@ -33,7 +32,6 @@
 | `prompts-general-pos/README.md` + `CURSOR-IA-PC-TIENDA-V02.md` | Contexto general + instalar Tienda Infinito en la PC de prod |
 | `prompts-general-pos/RESET-TABLAS-FINANCIERAS-TRANSACCIONALES.md` | Reset prueba + gotchas DBeaver |
 | `prompts-general-pos/reset-tablas-financieras-transaccionales-v2.sql` | SQL canónico truncate |
-| `prompts-general-pos/MIGRATE-PROD-TO-DIAN-V2.md` | Migración schema |
 | `prompts-general-pos/MULTIPAGO-MEDIOS-POR-TICKET.md` | Cobro 2–3 medios / corte por líneas |
 | `prompts-general-pos/GLOSARIO-NUCLEO-FINANCIERO.md` | Ventas / Esperado / Contado / Diferencia / CxC |
 | `infinito-ai-front/.cursor/rules/movimientos-almacen/ONBOARDING-FINANZAS-ORIGENES-CIERRES.md` | Onboarding FE (julio; delta → handoff Ago) |
@@ -45,13 +43,13 @@
 
 POS para tiendas colombianas, despliegue **local**.
 
-| Pieza | Repo | Branch | Puerto |
-|-------|------|--------|--------|
-| Backend negocio | `pos-relational-data-service` | `dian-v2` | `:8088` |
-| Frontend Angular | `infinito-ai-front` | `dian-version` | `:4200` |
-| Auth / usuarios | `infinito-security` | (entorno) | `:8081` |
-| PostgreSQL | `controlneg_rmx_db` | — | `:5432` |
-| Prompts / reset / HARs | `prompts-general-pos` | — | — |
+| Pieza | Repo | Puerto |
+|-------|------|--------|
+| Backend negocio | `pos-relational-data-service` | `:8088` |
+| Frontend Angular | `infinito-ai-front` | `:4200` |
+| Auth / usuarios | `infinito-security` | `:8081` |
+| PostgreSQL | `controlneg_rmx_db` | `:5432` |
+| Prompts / reset / HARs | `prompts-general-pos` | — |
 
 Stack BE: Java 11, Spring Boot 2.7.18, JPA, `ddl-auto=none` → **SQL manual**.  
 Stack FE: Angular 21.x (paquete histórico Vex).
@@ -66,7 +64,7 @@ Stack FE: Angular 21.x (paquete histórico Vex).
 |-------|----------------|
 | Orígenes / ledger / egresos / cierre / base / **reset** | [`AI-HANDOFF-FINANZAS-2026-08.md`](./AI-HANDOFF-FINANZAS-2026-08.md) |
 | Monitor / HAR / Ver detalle | [`AI-HANDOFF-MONITOR-2026-08.md`](./AI-HANDOFF-MONITOR-2026-08.md) |
-| Orden SQL migrate | [`database/README-SPRINTS.md`](./database/README-SPRINTS.md) |
+| Nuevas migraciones de BD | `database/` (SQL `NN_…`) |
 | Vaciar datos de prueba | `prompts-general-pos/RESET-…md` + script **v2** |
 | Logs → Influx | [`AI-CONTEXT.md`](./AI-CONTEXT.md) |
 | Legal | [`contexto-legal-pos-responsabilidad.md`](./contexto-legal-pos-responsabilidad.md) |
@@ -82,7 +80,7 @@ origen_fondos            = cuenta/wallet donde vive el dinero  ← PRIMA en egre
 movimiento_origen_fondos = ledger (saldo = SUM(impacto))
 ```
 
-**Ya implementado (rama movimientos):**
+**Ya implementado:**
 
 - Árbol OF + DnD traslados (hijo → padre/hermanos) + footer tips
 - Ledger: entrada, préstamo, traslado, egreso, ajustes, entradas venta cierre, distribución…
@@ -126,7 +124,7 @@ lsof -iTCP:8081 -sTCP:LISTEN   # auth
 - Reset prueba: **siempre** script v2 (no truncate parcial). DBeaver: Auto-commit ON + Execute Script.
 
 ```bash
-cd .../doc/contextos/database && ./apply-migrate-prod-to-dian-v2.sh
+# Los cambios de BD se agregan como SQL `NN_…` nuevos en `database/`
 # Reset datos:
 bash .../prompts-general-pos/apply-reset-tablas-financieras-transaccionales.sh
 # luego logout + login admin → modal base inicial
@@ -153,9 +151,9 @@ bash .../prompts-general-pos/apply-reset-tablas-financieras-transaccionales.sh
 
 | Repo | Commit | Nota |
 |------|--------|------|
-| BE `dian-v2` | `b5d23e8` | `idReferencia` |
+| BE | `b5d23e8` | `idReferencia` |
 | BE | `e7b8563` | movimientos / egresos / orígenes |
-| FE `dian-version` | `f51a8b2` | orígenes + Monitor Ver detalle |
+| FE | `f51a8b2` | orígenes + Monitor Ver detalle |
 | FE | `bc44b71` | orígenes, establecimiento, HARs |
 
 Working tree puede tener ajustes no commiteados (egreso MP nullable, polish UI, docs): `git status`.
@@ -167,7 +165,7 @@ Working tree puede tener ajustes no commiteados (egreso MP nullable, polish UI, 
 1. Leer **este** archivo.
 2. Finanzas/cierres/reset → `AI-HANDOFF-FINANZAS-2026-08.md`.
 3. Monitor/HAR → `AI-HANDOFF-MONITOR-2026-08.md`.
-4. Confirmar branch + puertos + `git status` BE/FE.
+4. Confirmar puertos + `git status` BE/FE.
 5. Pedir JSON Monitor o doble clic en orígenes si hay que auditar.
 6. Si “no pide base inicial”: verificar `BASE_INICIAL=0` y cortes=0 **committed**; logout+login admin.
 

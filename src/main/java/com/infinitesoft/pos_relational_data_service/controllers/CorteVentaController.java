@@ -4,11 +4,15 @@ import com.infinitesoft.pos_relational_data_service.dto.BaseInicialPendienteDto;
 import com.infinitesoft.pos_relational_data_service.dto.BaseInicialRequest;
 import com.infinitesoft.pos_relational_data_service.dto.BaseInicialResultDto;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaDTO;
+import com.infinitesoft.pos_relational_data_service.dto.CorteKpiReferenciaDto;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaRangoRequest;
 import com.infinitesoft.pos_relational_data_service.dto.CorteVentaRangoResponse;
 import com.infinitesoft.pos_relational_data_service.dto.DistribucionEfectivoPendienteDto;
 import com.infinitesoft.pos_relational_data_service.dto.DistribucionEfectivoRequest;
 import com.infinitesoft.pos_relational_data_service.dto.DistribucionEfectivoResultDto;
+import com.infinitesoft.pos_relational_data_service.dto.DividirCorteRequest;
+import com.infinitesoft.pos_relational_data_service.dto.DividirCorteResultDto;
+import com.infinitesoft.pos_relational_data_service.dto.DistribucionOriginalCorteDto;
 import com.infinitesoft.pos_relational_data_service.dto.FinalizarRevisionCorteRequest;
 import com.infinitesoft.pos_relational_data_service.entities.CorteVenta;
 import com.infinitesoft.pos_relational_data_service.services.CorteVentaService;
@@ -57,13 +61,15 @@ public class CorteVentaController {
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime fechaIni,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime fechaFin,
             @RequestParam(defaultValue = "false") boolean ultimoCorte,
-            @RequestParam(defaultValue = "false") boolean actual) {
+            @RequestParam(defaultValue = "false") boolean actual,
+            @RequestParam(required = false) Long excluirCorteId) {
 
         CorteVentaRangoRequest request = CorteVentaRangoRequest.builder()
                 .fechaIni(fechaIni)
                 .fechaFin(fechaFin)
                 .ultimoCorte(ultimoCorte)
                 .actual(actual)
+                .excluirCorteId(excluirCorteId)
                 .build();
 
         return ResponseEntity.ok(service.consultarRango(request));
@@ -97,6 +103,11 @@ public class CorteVentaController {
     @GetMapping("/by-ids")
     public List<CorteVentaDTO> findByIds(@RequestParam("ids") List<Long> ids) {
         return service.findByIds(ids);
+    }
+
+    @GetMapping("/kpi-referencia")
+    public CorteKpiReferenciaDto kpiReferencia() {
+        return service.obtenerKpiReferencia();
     }
 
     @GetMapping("/{id}")
@@ -134,5 +145,23 @@ public class CorteVentaController {
             @PathVariable Long id,
             @RequestBody FinalizarRevisionCorteRequest request) {
         return ResponseEntity.ok(service.finalizarRevision(id, request));
+    }
+
+    /**
+     * SPLIT / editor: corrige un corte mal generado. 1 partición = editor (traza EDICION,
+     * sin tocar el ledger); 2+ particiones = SPLIT completo (reverso + puente + re-corte).
+     */
+    @PostMapping("/{id}/dividir")
+    @PreAuthorize("hasRole('admin')")
+    public ResponseEntity<DividirCorteResultDto> dividir(
+            @PathVariable Long id,
+            @RequestBody DividirCorteRequest request) {
+        return ResponseEntity.ok(service.dividirCorte(id, request));
+    }
+
+    /** Monto originalmente distribuido a Caja Menor/General; prellenar/validar el prorrateo del split. */
+    @GetMapping("/{id}/distribucion-original")
+    public ResponseEntity<DistribucionOriginalCorteDto> distribucionOriginal(@PathVariable Long id) {
+        return ResponseEntity.ok(service.obtenerDistribucionOriginal(id));
     }
 }

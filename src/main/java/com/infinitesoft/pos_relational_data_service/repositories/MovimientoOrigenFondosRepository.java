@@ -27,6 +27,13 @@ public interface MovimientoOrigenFondosRepository extends JpaRepository<Movimien
     List<MovimientoOrigenFondos> findByOrigenFondosIdOrderByIdDesc(Integer origenFondosId);
 
     /**
+     * True si la cuenta tiene algún movimiento con id posterior al indicado.
+     * Sirve para decidir si se puede revertir una distribución de efectivo hacia
+     * Caja Menor / Caja General sin dejar el saldo inconsistente.
+     */
+    boolean existsByOrigenFondosIdAndIdGreaterThan(Integer origenFondosId, Long id);
+
+    /**
      * Entradas «por identificar» en bolsas (p.ej. Para ordenar) aún no formalizadas como egreso.
      */
     @Query("SELECT m FROM MovimientoOrigenFondos m "
@@ -98,7 +105,7 @@ public interface MovimientoOrigenFondosRepository extends JpaRepository<Movimien
      */
     String FILTRO_CIERRE_MOVIMIENTOS =
             "AND m.metodoPagoId IS NOT NULL "
-            + "AND UPPER(TRIM(COALESCE(m.origenTipo, ''))) NOT IN ('DISTRIBUCION', 'MIGRACION_CONTADO_LEGACY') "
+            + "AND UPPER(TRIM(COALESCE(m.origenTipo, ''))) NOT IN ('DISTRIBUCION', 'MIGRACION_CONTADO_LEGACY', 'SPLIT_PUENTE', 'SPLIT_REVERSO') "
             + "AND (m.tipoMovimiento NOT IN :excluidos "
             + "     OR UPPER(TRIM(COALESCE(m.origenTipo, ''))) = 'QR_MONTO_DISTINTO') "
             + "AND NOT ("
@@ -137,4 +144,60 @@ public interface MovimientoOrigenFondosRepository extends JpaRepository<Movimien
             @Param("afterId") Long afterId,
             @Param("end") LocalDateTime end,
             @Param("excluidos") List<TipoMovimientoOrigenFondos> excluidos);
+
+    /** Movimientos del rango con id mayor al piso de un corte vigente solapado. */
+    @Query("SELECT m.metodoPagoId, COALESCE(SUM(m.impacto), 0) "
+            + "FROM MovimientoOrigenFondos m "
+            + "WHERE m.id > :afterId "
+            + "AND m.fechaCreacion >= :start AND m.fechaCreacion <= :end "
+            + FILTRO_CIERRE_MOVIMIENTOS
+            + "GROUP BY m.metodoPagoId")
+    List<Object[]> findResumenMovimientosPorMetodoPagoAfterIdEntre(
+            @Param("afterId") Long afterId,
+            @Param("start") LocalDateTime start,
+            @Param("end") LocalDateTime end,
+            @Param("excluidos") List<TipoMovimientoOrigenFondos> excluidos);
+
+    /**
+     * Solo cobranzas CxC ({@code ENTRADA_COBRANZA}) por medio, en el mismo rango del cierre.
+     * Se separa de la columna «Movimientos» —que además trae traslados, entradas manuales y
+     * ajustes— para poder mostrar «Vendido = ventas + cobranzas» sin contaminarlo.
+     */
+    @Query("SELECT m.metodoPagoId, COALESCE(SUM(m.impacto), 0) "
+            + "FROM MovimientoOrigenFondos m "
+            + "WHERE m.fechaCreacion >= :start AND m.fechaCreacion <= :end "
+            + "AND m.metodoPagoId IS NOT NULL "
+            + "AND m.tipoMovimiento = :tipo "
+            + "GROUP BY m.metodoPagoId")
+    List<Object[]> findResumenPorTipoYMetodoPago(
+            @Param("start") LocalDateTime start,
+            @Param("end") LocalDateTime end,
+            @Param("tipo") TipoMovimientoOrigenFondos tipo);
+
+    /** Variante watermark: id estrictamente mayor al del último corte. */
+    @Query("SELECT m.metodoPagoId, COALESCE(SUM(m.impacto), 0) "
+            + "FROM MovimientoOrigenFondos m "
+            + "WHERE m.id > :afterId "
+            + "AND m.fechaCreacion <= :end "
+            + "AND m.metodoPagoId IS NOT NULL "
+            + "AND m.tipoMovimiento = :tipo "
+            + "GROUP BY m.metodoPagoId")
+    List<Object[]> findResumenPorTipoYMetodoPagoAfterId(
+            @Param("afterId") Long afterId,
+            @Param("end") LocalDateTime end,
+            @Param("tipo") TipoMovimientoOrigenFondos tipo);
+
+    /** Cobranzas del rango con id mayor al piso de un corte vigente solapado. */
+    @Query("SELECT m.metodoPagoId, COALESCE(SUM(m.impacto), 0) "
+            + "FROM MovimientoOrigenFondos m "
+            + "WHERE m.id > :afterId "
+            + "AND m.fechaCreacion >= :start AND m.fechaCreacion <= :end "
+            + "AND m.metodoPagoId IS NOT NULL "
+            + "AND m.tipoMovimiento = :tipo "
+            + "GROUP BY m.metodoPagoId")
+    List<Object[]> findResumenPorTipoYMetodoPagoAfterIdEntre(
+            @Param("afterId") Long afterId,
+            @Param("start") LocalDateTime start,
+            @Param("end") LocalDateTime end,
+            @Param("tipo") TipoMovimientoOrigenFondos tipo);
 }
